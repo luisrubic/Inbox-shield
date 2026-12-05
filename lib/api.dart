@@ -27,8 +27,19 @@ class Api {
   }
 
   Future<void> impostaServer(String s) async {
-    server = s.trim().replaceAll(RegExp(r'/+$'), '');
+    server = normalizzaServer(s);
     await _p.setString('server', server);
+  }
+
+  /// Accetta "192.168.1.20", "192.168.1.20:8080" o "http://192.168.1.20:8080/":
+  /// aggiunge http:// e la porta 8080 se mancano e toglie spazi e barre finali.
+  static String normalizzaServer(String s) {
+    var u = s.replaceAll(RegExp(r'\s'), '');
+    if (!u.startsWith('http://') && !u.startsWith('https://')) u = 'http://$u';
+    u = u.replaceAll(RegExp(r'/+$'), '');
+    final host = u.substring(u.indexOf('://') + 3).split('/').first;
+    if (u.startsWith('http://') && !host.contains(':')) u = u.replaceFirst(host, '$host:8080');
+    return u;
   }
 
   Future<void> esci() async {
@@ -37,7 +48,13 @@ class Api {
   }
 
   Future<dynamic> _chiama(String metodo, String percorso, {Map<String, dynamic>? corpo, Map<String, String>? query}) async {
-    final uri = Uri.parse('$server$percorso').replace(queryParameters: query);
+    final Uri uri;
+    try {
+      uri = Uri.parse('$server$percorso').replace(queryParameters: query);
+      if (!uri.hasAuthority || uri.host.isEmpty) throw const FormatException();
+    } on FormatException {
+      throw ApiErrore('Indirizzo del server non valido: "$server". Esempio: http://192.168.1.20:8080');
+    }
     final h = {'Content-Type': 'application/json', if (token != null) 'Authorization': 'Bearer $token'};
     try {
       final req = http.Request(metodo, uri)..headers.addAll(h);
@@ -50,9 +67,9 @@ class Api {
     } on TimeoutException {
       throw ApiErrore('Il server non risponde.');
     } on SocketException {
-      throw ApiErrore('Server non raggiungibile: controlla l\'indirizzo nelle impostazioni.');
+      throw ApiErrore('Server non raggiungibile ($server): controlla indirizzo e porta, che il server sia acceso e che telefono e PC siano sulla stessa Wi-Fi.');
     } on FormatException {
-      throw ApiErrore('Indirizzo del server non valido.');
+      throw ApiErrore('Risposta non valida da $server: non sembra il server di Inbox Shield (porta o indirizzo sbagliati?).');
     } on http.ClientException {
       throw ApiErrore('Server non raggiungibile.');
     }
