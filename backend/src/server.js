@@ -17,3 +17,19 @@ const app = creaApp({ db: apri(dati), segreto, mail, oauth });
 console.log('OAuth attivo per:', oauth.disponibili().map((p) => p.nome).join(', ') || 'nessun provider (vedi README)', '| redirect:', oauth.redirect());
 const porta = Number(process.env.PORT) || 8080;
 http.createServer((q, r) => app.http(q, r)).listen(porta, () => console.log(`Inbox Shield in ascolto sulla porta ${porta}`));
+
+// Regole automatiche: ogni REGOLE_MINUTI minuti (default 5; 0 = spento) controlla le mail non lette.
+const minuti = process.env.REGOLE_MINUTI === undefined ? 5 : Number(process.env.REGOLE_MINUTI);
+if (minuti > 0) {
+  let inCorso = false;
+  const giro = async () => {
+    if (inCorso) return;
+    inCorso = true;
+    try { await app.eseguiRegole((t) => console.log(new Date().toLocaleTimeString('it-IT'), t)); }
+    catch (e) { console.error('Regole automatiche:', e.message); }
+    finally { inCorso = false; }
+  };
+  setTimeout(giro, 10_000);
+  setInterval(giro, minuti * 60_000);
+  console.log(`Regole automatiche attive: controllo ogni ${minuti} minuti`);
+}

@@ -33,7 +33,7 @@ async function elenca(cfg, utente, password, { cartella = 'INBOX', limite = 20, 
       for await (const m of c.fetch(`${da}:*`, { uid: true, envelope: true, flags: true })) {
         const letto = m.flags.has('\\Seen');
         if (soloNonLette && letto) continue;
-        out.push({ uid: m.uid, da: indirizzi(m.envelope.from), a: indirizzi(m.envelope.to), oggetto: m.envelope.subject || '(senza oggetto)', data: m.envelope.date, letto });
+        out.push({ uid: m.uid, da: indirizzi(m.envelope.from), a: indirizzi(m.envelope.to), oggetto: m.envelope.subject || '(senza oggetto)', data: m.envelope.date, letto, importante: m.flags.has('\\Flagged') });
       }
       return out.reverse();
     } finally { lock.release(); }
@@ -61,18 +61,50 @@ async function invia(cfg, utente, password, { a, oggetto, testo, inRispostaA, ri
   return { id: info.messageId };
 }
 
-async function azione(cfg, utente, password, uid, tipo, cartellaDest) {
-  return conImap(cfg, utente, password, async (c) => {
-    const lock = await c.getMailboxLock('INBOX');
-    try {
-      const o = { uid: true };
-      if (tipo === 'segna_letto') await c.messageFlagsAdd(String(uid), ['\\Seen'], o);
-      else if (tipo === 'importante') await c.messageFlagsAdd(String(uid), ['\\Flagged'], o);
-      else if (tipo === 'sposta') await c.messageMove(String(uid), cartellaDest, o);
-      else if (tipo === 'cestina') await c.messageMove(String(uid), '[Gmail]/Trash', o).catch(() => c.messageMove(String(uid), 'Trash', o));
-      else throw new Error('Azione sconosciuta');
-    } finally { lock.release(); }
-  });
+// Cartella cestino: prima quella dichiarata dal server (\\Trash), poi i nomi piu' comuni; se manca la crea.
+async function trovaCestino(c) {
+  const lista = await c.list();
+  const speciale = lista.find((m) => m.specialUse === '\\Trash');
+  if (speciale) return speciale.path;
+  const nomi = ['trash', 'bin', 'deleted items', 'deleted messages', 'cestino', 'posta eliminata', 'elementi eliminati'];
+  const per_nome = lista.find((m) => nomi.includes(m.name.toLowerCase()) || nomi.some((n) => m.path.toLowerCase().endsWith('/' + n)));
+  if (per_nome) return per_nome.path;
+  await c.mailboxCreate('Trash');
+  return 'Trash';
+}
+async function assicuraCartella(c, nome) {
+  const lista = await c.list();
+  if (!lista.some((m) => m.path === nome)) await c.mailboxCreate(nome);
+  return nome;
 }
 
-module.exports = { verifica, elenca, leggi, invia, azione };
+// Esegue piu' azioni su INBOX con una sola connessione. lista: [{ uid, tipo, cartella }]
+async function azioni(cfg, utente, password, lista) {
+  if (!lista.length) return [];
+  return conImap(cfg, utente, password, async (c) => {
+    const lock = await c.getMailboxLock('INBOX');
+    const esiti = [];
+    try {
+      const o = { uid: true };
+      let cestino = null;
+      for (const a of lista) {
+        try {
+          const uid = String(a.uid);
+          if (a.tipo === 'segna_letto') await c.messageFlagsAdd(uid, ['\\Seen'], o);
+          else if (a.tipo === 'importante') await c.messageFlagsAdd(uid, ['\\Flagged'], o);
+          else if (a.tipo === 'sposta') await c.messageMove(uid, await assicuraCartella(c, a.cartella), o);
+          else if (a.tipo === 'cestina') { cestino = cestino || await trovaCestino(c); await c.messageMove(uid, cestino, o); }
+          else throw new Error('Azione sconosciuta');
+          esiti.push({ uid: a.uid, ok: true });
+        } catch (e) { esiti.push({ uid: a.uid, ok: false, errore: e.message }); }
+      }
+    } finally { lock.release(); }
+    return esiti;
+  });
+}
+async function azione(cfg, utente, password, uid, tipo, cartellaDest) {
+  const [e] = await azioni(cfg, utente, password, [{ uid, tipo, cartella: cartellaDest }]);
+  if (!e.ok) throw new Error(e.errore);
+}
+
+module.exports = { verifica, elenca, leggi, invia, azione, azioni };

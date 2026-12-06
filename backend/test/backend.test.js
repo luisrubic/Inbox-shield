@@ -52,6 +52,7 @@ function finto() {
     leggi: async (cfg, u, p, uid) => ({ uid, da: 'Marco <marco@x.it>', a: u, oggetto: 'Cena?', messageId: '<m1@x>', riferimenti: [], testo: 'Ci sei?' }),
     invia: async (cfg, u, p, m) => { log.push(['invia', m]); return { id: 'ok' }; },
     azione: async (cfg, u, p, uid, tipo, cart) => { log.push(['azione', uid, tipo, cart]); },
+    azioni: async (cfg, u, p, lista) => { for (const a of lista) log.push(['azione', a.uid, a.tipo, a.cartella]); return lista.map((a) => ({ uid: a.uid, ok: true })); },
   };
 }
 async function chiama(app, metodo, percorso, corpo, token, extra = {}) {
@@ -86,6 +87,12 @@ test('flusso completo API', async () => {
   await chiama(app, 'POST', '/regole', { nome: 'News', campo: 'da', valore: 'news@', azione: 'sposta', cartella: 'Newsletter' }, token);
   const ap = await chiama(app, 'POST', `/caselle/${cas.id}/regole/applica`, {}, token);
   assert.equal(ap.fatte.length, 1);
+  assert.deepEqual(mail.log.at(-1), ['azione', 1, 'sposta', 'Newsletter']);
+
+  // giro automatico: applica le stesse regole senza richiesta dell'utente
+  const prima = mail.log.length;
+  assert.equal(await app.eseguiRegole(), 1);
+  assert.equal(mail.log.length, prima + 1);
   assert.deepEqual(mail.log.at(-1), ['azione', 1, 'sposta', 'Newsletter']);
 });
 

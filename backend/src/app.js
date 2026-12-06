@@ -37,6 +37,43 @@ function creaApp({ db, segreto, mail, oauth, adesso = () => Date.now() }) {
   const pagina = (titolo, testo) => ({ __html: `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="font-family:sans-serif;padding:32px;text-align:center"><h2>${esc(titolo)}</h2><p>${esc(testo)}</p></body>` });
   const pubblica = (c) => ({ id: c.id, indirizzo: c.indirizzo, provider: c.provider });
 
+  // Applica le regole alle mail non lette della casella (max 50), con una sola connessione.
+  async function applicaRegoleCasella(c, elenco) {
+    if (!elenco.length) return [];
+    const nuove = await mail.elenca(c.cfg, c.indirizzo, await cred(c), { limite: 50, soloNonLette: true });
+    const piano = [], fatte = [];
+    for (const m of nuove) {
+      for (const az of rules.applica(elenco, { da: m.da, a: m.a, oggetto: m.oggetto, testo: '' })) {
+        if (az.azione === 'importante' && m.importante) continue; // gia' fatto
+        piano.push({ uid: m.uid, tipo: az.azione, cartella: az.cartella });
+        fatte.push({ uid: m.uid, oggetto: m.oggetto, ...az });
+      }
+    }
+    if (!piano.length) return [];
+    const esiti = await mail.azioni(c.cfg, c.indirizzo, await cred(c), piano);
+    const ko = esiti.filter((e) => !e.ok);
+    if (ko.length === esiti.length) throw new Errore(502, `Azione non riuscita: ${ko[0].errore}`);
+    const falliti = new Set(ko.map((e) => e.uid));
+    return fatte.filter((f) => !falliti.has(f.uid));
+  }
+
+  // Giro automatico: tutte le caselle di tutti gli utenti che hanno regole attive.
+  async function eseguiRegole(log = () => {}) {
+    const utenti = db.prepare('SELECT DISTINCT utente FROM regole WHERE attiva = 1').all();
+    let totale = 0;
+    for (const { utente } of utenti) {
+      const elenco = db.prepare('SELECT * FROM regole WHERE utente = ? AND attiva = 1').all(utente);
+      for (const riga of db.prepare('SELECT id FROM caselle WHERE utente = ?').all(utente)) {
+        try {
+          const fatte = await applicaRegoleCasella(casella(utente, riga.id), elenco);
+          totale += fatte.length;
+          for (const f of fatte) log(`regola "${f.regola}" -> ${f.azione}: ${f.oggetto}`);
+        } catch (e) { log(`casella ${riga.id}: ${e.message}`); }
+      }
+    }
+    return totale;
+  }
+
   async function gestisci(req) {
     const { metodo, percorso, query = {}, corpo = {} } = req;
     const p = percorso.split('/').filter(Boolean);
@@ -149,15 +186,7 @@ function creaApp({ db, segreto, mail, oauth, adesso = () => Date.now() }) {
       }
       if (metodo === 'POST' && p[2] === 'regole' && p[3] === 'applica') {
         const elenco = db.prepare('SELECT * FROM regole WHERE utente = ? AND attiva = 1').all(uid);
-        const nuove = await mail.elenca(c.cfg, c.indirizzo, await cred(c), { limite: 50, soloNonLette: true });
-        const fatte = [];
-        for (const m of nuove) {
-          for (const az of rules.applica(elenco, { da: m.da, a: m.a, oggetto: m.oggetto, testo: '' })) {
-            await mail.azione(c.cfg, c.indirizzo, await cred(c), m.uid, az.azione, az.cartella);
-            fatte.push({ uid: m.uid, oggetto: m.oggetto, ...az });
-          }
-        }
-        return { fatte };
+        return { fatte: await applicaRegoleCasella(c, elenco) };
       }
     }
     if (metodo === 'GET' && percorso === '/regole') {
@@ -211,6 +240,6 @@ function creaApp({ db, segreto, mail, oauth, adesso = () => Date.now() }) {
       invia(500, { errore: 'Errore interno' });
     }
   }
-  return { gestisci, http, Errore };
+  return { gestisci, http, Errore, eseguiRegole };
 }
 module.exports = { creaApp };
